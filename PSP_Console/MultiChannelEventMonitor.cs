@@ -11,6 +11,9 @@ namespace PSP_Console
     public class MultiChannelEventMonitor
     {
         private readonly List<EventLogWatcher> _watchers = new List<EventLogWatcher>();
+        private readonly object _sysmonWatcherLock = new object();
+        private EventLogWatcher _sysmonWatcher;
+        private string _activeSysmonXPath;
         private static readonly string[] SuspiciousIndicators = new[]
         {
             "-enc", "-encodedcommand", "frombase64string", "downloadstring", "downloadfile",
@@ -65,15 +68,35 @@ namespace PSP_Console
                 "*[System[EventID=8006 or EventID=8007]]",
                 OnAppLockerEventWritten);
 
-            // 7. Sysmon Operational Log (Event ID 1 and 7, if Sysmon is installed)
-            TrySubscribeChannel(
-                "Microsoft-Windows-Sysmon/Operational",
-                "*[System[EventID=1 or EventID=7]]",
-                OnSysmonEventWritten);
+            // 7. Sysmon Operational Log (dynamic subscription driven by sysmon_tuning.json)
+            SysmonRuleEngine.ConfigReloaded += OnSysmonConfigReloaded;
+            SysmonRuleEngine.StartConfigWatcher();
+            RefreshSysmonSubscription();
+            AuditActiveSysmonCoverageAsync();
         }
 
         public void Stop()
         {
+            SysmonRuleEngine.ConfigReloaded -= OnSysmonConfigReloaded;
+            SysmonRuleEngine.StopConfigWatcher();
+
+            lock (_sysmonWatcherLock)
+            {
+                if (_sysmonWatcher != null)
+                {
+                    try
+                    {
+                        _sysmonWatcher.Enabled = false;
+                        _sysmonWatcher.Dispose();
+                    }
+                    catch
+                    {
+                    }
+                    _sysmonWatcher = null;
+                    _activeSysmonXPath = null;
+                }
+            }
+
             foreach (EventLogWatcher watcher in _watchers)
             {
                 try
@@ -86,6 +109,142 @@ namespace PSP_Console
                 }
             }
             _watchers.Clear();
+        }
+
+        private void OnSysmonConfigReloaded()
+        {
+            RefreshSysmonSubscription();
+        }
+
+        private void AuditActiveSysmonCoverageAsync()
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    SysmonTuningConfig cfg = SysmonRuleEngine.GetConfig();
+                    if (cfg == null || !cfg.MasterEnabled)
+                    {
+                        return;
+                    }
+
+                    SysmonCoverageReport report = SysmonConfigAuditor.AuditLiveSystem(cfg);
+                    if (!report.IsSysmonInstalled)
+                    {
+                        Helper.WriteToLog("Sysmon Coverage Audit: Sysmon is not installed. Run 'PSP_Console.exe -sysmon' to install Sysmon with PSP's tuned low-FP config.");
+                        return;
+                    }
+
+                    if (report.MissingCount > 0)
+                    {
+                        List<SysmonRuleCoverageItem> missing = report.GetMissingRules();
+                        List<string> missingNames = new List<string>();
+                        foreach (SysmonRuleCoverageItem item in missing)
+                        {
+                            missingNames.Add(item.RuleName + " (" + item.EventIds + ")");
+                        }
+
+                        string summaryList = string.Join(", ", missingNames);
+                        Helper.WriteToLog(
+                            "WARNING: Existing Sysmon configuration (" + report.ActiveConfigSource +
+                            ") is missing " + report.MissingCount + " of " + report.EnabledPspRulesCount +
+                            " enabled PSP detections: " + summaryList +
+                            ". Run 'PSP_Console.exe -sysmon-audit' for details, '-sysmon-apply' to apply PSP's config, or '-sysmon-merge <existing.xml>' to merge.",
+                            "OUTPUT");
+
+                        if (cfg.WarnOnSysmonConfigGapsAtStartup)
+                        {
+                            string preview = missingNames.Count <= 4
+                                ? summaryList
+                                : string.Join(", ", missingNames.GetRange(0, 4)) + " +" + (missingNames.Count - 4) + " more";
+
+                            ToastActionHandler.EnsureIconsGenerated();
+                            ToastHelper.ShowToast(
+                                16,
+                                DateTime.UtcNow.Ticks.ToString(),
+                                new List<string>
+                                {
+                                    "Sysmon Config Gap Detected (" + report.MissingCount + " PSP rules inactive)",
+                                    "Active Sysmon (" + report.ActiveConfigSource + ") is not logging: " + preview,
+                                    "Click 'Apply PSP Config' or run -sysmon-merge <existing.xml> to preserve custom rules."
+                                },
+                                new List<ToastButtonItem>
+                                {
+                                    new ToastButtonItem
+                                    {
+                                        Content = "Apply PSP Config",
+                                        Arguments = "action=sysmon_apply_config",
+                                        IconUri = File.Exists(ToastActionHandler.AutorunsIconPath) ? new Uri(ToastActionHandler.AutorunsIconPath).AbsoluteUri : null
+                                    }
+                                });
+                        }
+                    }
+                    else
+                    {
+                        Helper.WriteToLog(
+                            "Sysmon Coverage Audit: " + report.CoveredCount + "/" + report.EnabledPspRulesCount +
+                            " enabled PSP rules covered by active Sysmon config (Source: " + report.ActiveConfigSource + ", Method: " + report.InspectionMethod + ").");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog("Sysmon Coverage Audit skipped due to error: " + ex.Message);
+                }
+            });
+        }
+
+        private void RefreshSysmonSubscription()
+        {
+            const string sysmonChannel = "Microsoft-Windows-Sysmon/Operational";
+            string desiredXPath = SysmonRuleEngine.BuildEnabledEventIdsXPath();
+
+            lock (_sysmonWatcherLock)
+            {
+                if (string.Equals(desiredXPath, _activeSysmonXPath, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                if (_sysmonWatcher != null)
+                {
+                    try
+                    {
+                        _sysmonWatcher.Enabled = false;
+                        _sysmonWatcher.Dispose();
+                    }
+                    catch
+                    {
+                    }
+                    _sysmonWatcher = null;
+                    _activeSysmonXPath = null;
+                }
+
+                if (string.IsNullOrEmpty(desiredXPath))
+                {
+                    Helper.WriteToLog("Sysmon monitoring disabled via sysmon_tuning.json (no active Sysmon Event IDs).");
+                    return;
+                }
+
+                try
+                {
+                    EventLogQuery query = new EventLogQuery(sysmonChannel, PathType.LogName, desiredXPath);
+                    EventLogWatcher watcher = new EventLogWatcher(query);
+                    watcher.EventRecordWritten += OnSysmonEventWritten;
+                    watcher.Enabled = true;
+                    _sysmonWatcher = watcher;
+                    _activeSysmonXPath = desiredXPath;
+                    List<int> enabledIds = SysmonRuleEngine.GetEnabledEventIds();
+                    Helper.WriteToLog("Subscribed to Sysmon channel (" + enabledIds.Count + " Event IDs: " + string.Join(", ", enabledIds) + ") | Profile: " + SysmonRuleEngine.GetConfig().Profile);
+                }
+                catch (EventLogNotFoundException)
+                {
+                    Helper.WriteToLog("Event channel not present on system (skipping): " + sysmonChannel + " (Run -sysmon to install Sysmon)");
+                }
+                catch (Exception ex)
+                {
+                    Helper.WriteToLog("Could not subscribe to channel '" + sysmonChannel + "': " + ex.Message, "ERROR");
+                }
+            }
         }
 
         private void TrySubscribeChannel(string channelName, string xpathQuery, EventHandler<EventRecordWrittenEventArgs> handler)
@@ -499,9 +658,46 @@ namespace PSP_Console
                 }
                 else if (id == 7045)
                 {
-                    string recordId = SaveRecordXml(e.EventRecord);
-                    Helper.WriteToLog("New Service Installed (System Event 7045):\n" + desc, "OUTPUT");
-                    ToastHelper.ShowToast(7045, recordId, new List<string> { "New Service Installed (Event 7045)", desc });
+                    string serviceName = "";
+                    string imagePath = "";
+                    try
+                    {
+                        string[] xPaths = new[]
+                        {
+                            "Event/EventData/Data[@Name='ServiceName']",
+                            "Event/EventData/Data[@Name='ImagePath']"
+                        };
+                        using (EventLogPropertySelector selector = new EventLogPropertySelector(xPaths))
+                        {
+                            IList<object> props = ((EventLogRecord)e.EventRecord).GetPropertyValues(selector);
+                            if (props.Count > 0 && props[0] != null) serviceName = props[0].ToString();
+                            if (props.Count > 1 && props[1] != null) imagePath = props[1].ToString();
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    if (string.IsNullOrEmpty(serviceName) && e.EventRecord.Properties != null && e.EventRecord.Properties.Count > 0 && e.EventRecord.Properties[0].Value != null)
+                    {
+                        serviceName = e.EventRecord.Properties[0].Value.ToString();
+                    }
+                    if (string.IsNullOrEmpty(imagePath) && e.EventRecord.Properties != null && e.EventRecord.Properties.Count > 1 && e.EventRecord.Properties[1].Value != null)
+                    {
+                        imagePath = e.EventRecord.Properties[1].Value.ToString();
+                    }
+
+                    string suppressionReason;
+                    if (!RuleEngine.ShouldAlertServiceInstalled(imagePath, out suppressionReason))
+                    {
+                        Helper.WriteToLog("Suppressed New Service Installed (System Event 7045) alert for '" + serviceName + "' (" + imagePath + "): " + suppressionReason);
+                    }
+                    else
+                    {
+                        string recordId = SaveRecordXml(e.EventRecord);
+                        Helper.WriteToLog("New Service Installed (System Event 7045):\n" + desc, "OUTPUT");
+                        ToastHelper.ShowToast(7045, recordId, new List<string> { "New Service Installed (Event 7045)", desc });
+                    }
                 }
                 else if (id == 7040)
                 {
@@ -641,27 +837,92 @@ namespace PSP_Console
             if (e == null || e.EventRecord == null) return;
             try
             {
-                int id = e.EventRecord.Id;
-                string xml = e.EventRecord.ToXml();
-                string matched;
-                if (ContainsSuspiciousIndicator(xml, out matched))
+                SysmonEventData evt = SysmonEventData.Parse(e.EventRecord);
+                if (evt == null) return;
+
+                List<SysmonAlertMatch> matches = SysmonRuleEngine.EvaluateEvent(evt);
+                if (matches == null || matches.Count == 0)
                 {
-                    string recordId = SaveRecordXml(e.EventRecord);
-                    Helper.WriteToLog("Sysmon Suspicious Event " + id + " (matched '" + matched + "'):\n" + xml, "OUTPUT");
-                    ToastHelper.ShowToast(
-                        id,
-                        recordId,
-                        new List<string>
-                        {
-                            "Sysmon Alert (Event ID " + id + ")",
-                            "Matched indicator: " + matched
-                        });
+                    return;
+                }
+
+                string recordId = SaveRecordXml(e.EventRecord);
+                ToastActionHandler.EnsureIconsGenerated();
+
+                foreach (SysmonAlertMatch match in matches)
+                {
+                    Helper.WriteToLog(
+                        "SYSMON ALERT [" + match.Severity + "] (" + match.RuleName + " / Event " + match.EventId + "): " +
+                        match.Reason + " | Process: " + (match.PrimaryProcessPath ?? "N/A") +
+                        " (PID: " + (match.PrimaryProcessId ?? "N/A") + ")",
+                        "OUTPUT");
+
+                    List<ToastButtonItem> buttons = BuildSysmonToastButtons(match);
+                    ToastHelper.ShowToast(match.EventId, recordId, match.Lines, buttons);
                 }
             }
             catch (Exception ex)
             {
                 Helper.LogCrash("OnSysmonEventWritten", ex);
             }
+        }
+
+        private static List<ToastButtonItem> BuildSysmonToastButtons(SysmonAlertMatch match)
+        {
+            List<ToastButtonItem> buttons = new List<ToastButtonItem>();
+
+            if (!string.IsNullOrEmpty(match.RemoteIp) && Helper.isRemoteIP(match.RemoteIp))
+            {
+                buttons.Add(new ToastButtonItem
+                {
+                    Content = "Block IP",
+                    Arguments = "action=block_ip&ip=" + Uri.EscapeDataString(match.RemoteIp),
+                    IconUri = File.Exists(ToastActionHandler.BlockIpIconPath) ? new Uri(ToastActionHandler.BlockIpIconPath).AbsoluteUri : null
+                });
+            }
+
+            if (!string.IsNullOrEmpty(match.PrimaryProcessId) || !string.IsNullOrEmpty(match.PrimaryProcessPath))
+            {
+                buttons.Add(new ToastButtonItem
+                {
+                    Content = "Kill Proc",
+                    Arguments = "action=kill_process&pid=" + Uri.EscapeDataString(match.PrimaryProcessId ?? "") + "&path=" + Uri.EscapeDataString(match.PrimaryProcessPath ?? ""),
+                    IconUri = File.Exists(ToastActionHandler.KillServiceIconPath) ? new Uri(ToastActionHandler.KillServiceIconPath).AbsoluteUri : null
+                });
+            }
+
+            if (!string.IsNullOrEmpty(match.FilePathForVt) && buttons.Count < 4)
+            {
+                buttons.Add(new ToastButtonItem
+                {
+                    Content = "VT",
+                    Arguments = "action=check_vt&path=" + Uri.EscapeDataString(match.FilePathForVt),
+                    IconUri = File.Exists(ToastActionHandler.CheckVtIconPath) ? new Uri(ToastActionHandler.CheckVtIconPath).AbsoluteUri : null
+                });
+            }
+
+            // One-click tuning button: exclude noisy process from this rule, or disable rule if no process applies
+            if (!string.IsNullOrEmpty(match.PrimaryProcessPath) && buttons.Count < 4)
+            {
+                string procName = Path.GetFileName(match.PrimaryProcessPath.Trim('"'));
+                buttons.Add(new ToastButtonItem
+                {
+                    Content = "Mute Proc",
+                    Arguments = "action=sysmon_exclude_process&rule=" + Uri.EscapeDataString(match.RuleName) + "&process=" + Uri.EscapeDataString(string.IsNullOrEmpty(procName) ? match.PrimaryProcessPath : procName),
+                    IconUri = File.Exists(ToastActionHandler.MuteIconPath) ? new Uri(ToastActionHandler.MuteIconPath).AbsoluteUri : null
+                });
+            }
+            else if (!string.IsNullOrEmpty(match.RuleName) && buttons.Count < 4)
+            {
+                buttons.Add(new ToastButtonItem
+                {
+                    Content = "Disable Rule",
+                    Arguments = "action=sysmon_disable_rule&rule=" + Uri.EscapeDataString(match.RuleName),
+                    IconUri = File.Exists(ToastActionHandler.MuteIconPath) ? new Uri(ToastActionHandler.MuteIconPath).AbsoluteUri : null
+                });
+            }
+
+            return buttons;
         }
     }
 }

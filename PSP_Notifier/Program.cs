@@ -8,6 +8,7 @@ using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 
 namespace PSP_Notifier
 {
@@ -48,16 +49,27 @@ namespace PSP_Notifier
 
     class Program
     {
-        private static readonly string BasePath = Environment.GetEnvironmentVariable("PROGRAMDATA") + "\\PSP_Logs";
-        private static readonly string AlertsPath = BasePath + "\\Alerts";
+        internal static readonly string BasePath = Environment.GetEnvironmentVariable("PROGRAMDATA") + "\\PSP_Logs";
+        internal static readonly string AlertsPath = BasePath + "\\Alerts";
         private static readonly object LogLock = new object();
         private static readonly ManualResetEvent ActivationFinishedEvent = new ManualResetEvent(false);
+        private static int _alertsDisplayedCount = 0;
 
+        internal static volatile bool AlertPipelineHealthy = true;
+        internal static int AlertsDisplayedCount => Volatile.Read(ref _alertsDisplayedCount);
+
+        [STAThread]
         static void Main(string[] args)
         {
             AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             {
                 WriteNotifierLog("[CRASH] UnhandledException (IsTerminating=" + e.IsTerminating + "): " + e.ExceptionObject);
+            };
+
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (sender, e) =>
+            {
+                WriteNotifierLog("[CRASH] UI ThreadException: " + e.Exception);
             };
 
             bool processOnce = false;
@@ -112,24 +124,14 @@ namespace PSP_Notifier
 
                 WriteNotifierLog("PSP_Notifier user-mode agent started in session " + Process.GetCurrentProcess().SessionId);
 
-                FileSystemWatcher watcher = null;
-                try
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (TrayApplicationContext trayContext = new TrayApplicationContext())
                 {
-                    watcher = new FileSystemWatcher(AlertsPath, "*.json");
-                    watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite;
-                    watcher.Created += (s, e) => ProcessPendingAlerts();
-                    watcher.EnableRaisingEvents = true;
-                }
-                catch (Exception ex)
-                {
-                    WriteNotifierLog("Failed to initialize FileSystemWatcher: " + ex.Message);
+                    Application.Run(trayContext);
                 }
 
-                while (true)
-                {
-                    ProcessPendingAlerts();
-                    Thread.Sleep(1000);
-                }
+                WriteNotifierLog("PSP_Notifier user-mode agent exited.");
             }
         }
 
@@ -223,7 +225,7 @@ namespace PSP_Notifier
 
         private static readonly object ProcessLock = new object();
 
-        private static void ProcessPendingAlerts()
+        internal static void ProcessPendingAlerts()
         {
             if (!Monitor.TryEnter(ProcessLock))
                 return;
@@ -231,9 +233,13 @@ namespace PSP_Notifier
             try
             {
                 if (!Directory.Exists(AlertsPath))
+                {
+                    AlertPipelineHealthy = false;
                     return;
+                }
 
                 string[] files = Directory.GetFiles(AlertsPath, "alert_*.json");
+                AlertPipelineHealthy = true;
                 Array.Sort(files, StringComparer.OrdinalIgnoreCase);
 
                 foreach (string file in files)
@@ -268,6 +274,7 @@ namespace PSP_Notifier
             }
             catch (Exception ex)
             {
+                AlertPipelineHealthy = false;
                 WriteNotifierLog("Error enumerating alerts directory: " + ex.Message);
             }
             finally
@@ -336,6 +343,7 @@ namespace PSP_Notifier
                 WriteNotifierLog("Displaying toast [Record=" + payload.EventRecordId + "]: " + firstLine + btnInfo);
 
                 toast.Show();
+                Interlocked.Increment(ref _alertsDisplayedCount);
             }
             catch (Exception ex)
             {
@@ -358,7 +366,7 @@ namespace PSP_Notifier
             }
         }
 
-        private static void WriteNotifierLog(string message)
+        internal static void WriteNotifierLog(string message)
         {
             try
             {

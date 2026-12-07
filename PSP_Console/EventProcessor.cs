@@ -448,20 +448,32 @@ namespace PSP_Console
                     Helper.WriteToLog("Description: \n" + eventRecord.EventRecord.FormatDescription());
                     Helper.WriteToLog("Description (XML): \n" + eventRecord.EventRecord.ToXml());
 
-                    // Store in 'Database' and save XML for user-mode toast agent
-                    string eventRecordString = SaveEventRecord(eventRecord);
+                    string suppressionReason;
+                    if (!RuleEngine.ShouldAlertServiceInstalled(ServiceFileName, out suppressionReason))
+                    {
+                        Helper.WriteToLog("Suppressed Service Installed (Event 4697) alert for '" + ServiceName + "' (" + ServiceFileName + "): " + suppressionReason);
+                    }
+                    else
+                    {
+                        // Store in 'Database' and save XML for user-mode toast agent
+                        string eventRecordString = SaveEventRecord(eventRecord);
 
-                    // Output to File, Console and Pop-up
-                    Helper.WriteToLog("User who installed Service: " + SubjectUserName, "OUTPUT");
-                    Helper.WriteToLog("ServiceName: " + ServiceName, "OUTPUT");
-                    Helper.WriteToLog("ServiceFileName: " + ServiceFileName, "OUTPUT");
+                        // Output to File, Console and Pop-up
+                        Helper.WriteToLog("User who installed Service: " + SubjectUserName, "OUTPUT");
+                        Helper.WriteToLog("ServiceName: " + ServiceName, "OUTPUT");
+                        Helper.WriteToLog("ServiceFileName: " + ServiceFileName, "OUTPUT");
 
-                    // Toast via user-mode component
-                    ToastHelper.ShowToast(
-                        eventRecordString,
-                        "Service Installed by " + SubjectUserName,
-                        "ServiceName: " + ServiceName,
-                        "ServiceFileName: " + ServiceFileName);
+                        // Toast via user-mode component
+                        ToastHelper.ShowToast(
+                            4697,
+                            eventRecordString,
+                            new List<string>
+                            {
+                                "Service Installed by " + SubjectUserName,
+                                "ServiceName: " + ServiceName,
+                                "ServiceFileName: " + ServiceFileName
+                            });
+                    }
 
 
 

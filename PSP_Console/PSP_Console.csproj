@@ -65,6 +65,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AuditPolicyManager.cs" />
+    <Compile Include="AuthenticodeVerifier.cs" />
     <Compile Include="EventProcessor.cs" />
     <Compile Include="Group.cs" />
     <Compile Include="Helper.cs" />
@@ -79,6 +80,10 @@
     <Compile Include="SelfPerformanceMonitor.cs" />
     <Compile Include="ServiceManager.cs" />
     <Compile Include="SIDType.cs" />
+    <Compile Include="SysmonConfigAuditor.cs" />
+    <Compile Include="SysmonRuleEngine.cs" />
+    <Compile Include="SysmonTuningConfig.cs" />
+    <Compile Include="SysmonXmlConfigGenerator.cs" />
     <Compile Include="SystemStateMonitor.cs" />
     <Compile Include="ToastActionHandler.cs" />
     <Compile Include="ToastHelper.cs" />

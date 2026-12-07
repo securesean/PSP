@@ -46,8 +46,9 @@ namespace PSP_Console
             bool doLockdown = false;
             bool doAutoruns = false;
 
-            foreach (string arg in args)
+            for (int i = 0; i < args.Length; i++)
             {
+                string arg = args[i];
                 string lower = arg.ToLower();
                 if (lower == "-h" || lower == "--help")
                 {
@@ -61,7 +62,110 @@ namespace PSP_Console
                 }
                 if (lower == "-sysmon" || lower == "--sysmon" || lower == "--install-sysmon")
                 {
-                    SystemStateMonitor.EnsureSysmonInstalled();
+                    SystemStateMonitor.EnsureSysmonInstalled(true, false);
+                    return;
+                }
+                if (lower == "-sysmon-apply" || lower == "--sysmon-apply")
+                {
+                    string customXml = (i + 1 < args.Length && !args[i + 1].StartsWith("-")) ? args[++i] : null;
+                    SystemStateMonitor.EnsureSysmonInstalled(true, true, customXml);
+                    return;
+                }
+                if (lower == "-sysmon-audit" || lower == "--sysmon-audit")
+                {
+                    PrintSysmonCoverageAudit();
+                    return;
+                }
+                if (lower == "-sysmon-merge" || lower == "--sysmon-merge")
+                {
+                    string existingXml = (i + 1 < args.Length) ? args[++i] : "";
+                    if (string.IsNullOrWhiteSpace(existingXml) || !System.IO.File.Exists(existingXml))
+                    {
+                        Helper.WriteToLog("Usage: PSP_Console.exe -sysmon-merge <path_to_existing_sysmon_config.xml>", "ERROR");
+                        return;
+                    }
+                    try
+                    {
+                        string mergedPath = SysmonXmlConfigGenerator.MergeWithExistingXml(existingXml);
+                        Helper.WriteToLog("Merged PSP Sysmon rules into existing config without overwriting your rules: " + mergedPath, "OUTPUT");
+                        Helper.WriteToLog("Apply the merged config with: PSP_Console.exe -sysmon-apply \"" + mergedPath + "\"", "OUTPUT");
+                    }
+                    catch (Exception ex)
+                    {
+                        Helper.WriteToLog("Failed to merge Sysmon XML config: " + ex.Message, "ERROR");
+                    }
+                    return;
+                }
+                if (lower == "-sysmon-config" || lower == "--sysmon-config")
+                {
+                    string xmlPath = SysmonXmlConfigGenerator.GenerateAndSave();
+                    Helper.WriteToLog("Generated Sysmon XML config at: " + xmlPath, "OUTPUT");
+                    Helper.WriteToLog("Apply with: PSP_Console.exe -sysmon-apply  (or Sysmon64.exe -c \"" + xmlPath + "\")", "OUTPUT");
+                    return;
+                }
+                if (lower == "-sysmon-list" || lower == "--sysmon-list")
+                {
+                    PrintSysmonRulesTable();
+                    return;
+                }
+                if (lower == "-sysmon-tune" || lower == "--sysmon-tune")
+                {
+                    SysmonRuleEngine.GetConfig();
+                    Helper.WriteToLog("Sysmon tuning config path: " + SysmonRuleEngine.ConfigFilePath, "OUTPUT");
+                    PrintSysmonRulesTable();
+                    if (Environment.UserInteractive)
+                    {
+                        try
+                        {
+                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", "\"" + SysmonRuleEngine.ConfigFilePath + "\"") { UseShellExecute = true });
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    return;
+                }
+                if (lower == "-sysmon-profile" || lower == "--sysmon-profile")
+                {
+                    string profile = (i + 1 < args.Length) ? args[++i] : "";
+                    string msg;
+                    bool ok = SysmonRuleEngine.ApplyProfile(profile, out msg);
+                    Helper.WriteToLog(msg, ok ? "OUTPUT" : "ERROR");
+                    if (ok)
+                    {
+                        PrintSysmonRulesTable();
+                    }
+                    return;
+                }
+                if (lower == "-sysmon-enable" || lower == "--sysmon-enable")
+                {
+                    string ruleName = (i + 1 < args.Length) ? args[++i] : "";
+                    string msg;
+                    bool ok = SysmonRuleEngine.SetRuleEnabled(ruleName, true, out msg);
+                    Helper.WriteToLog(msg, ok ? "OUTPUT" : "ERROR");
+                    return;
+                }
+                if (lower == "-sysmon-disable" || lower == "--sysmon-disable")
+                {
+                    string ruleName = (i + 1 < args.Length) ? args[++i] : "";
+                    string msg;
+                    bool ok = SysmonRuleEngine.SetRuleEnabled(ruleName, false, out msg);
+                    Helper.WriteToLog(msg, ok ? "OUTPUT" : "ERROR");
+                    return;
+                }
+                if (lower == "-sysmon-exclude" || lower == "--sysmon-exclude")
+                {
+                    string ruleName = (i + 1 < args.Length) ? args[++i] : "";
+                    string exclusionVal = (i + 1 < args.Length) ? args[++i] : "";
+                    string msg;
+                    bool ok = SysmonRuleEngine.AddProcessExclusion(ruleName, exclusionVal, out msg);
+                    Helper.WriteToLog(msg, ok ? "OUTPUT" : "ERROR");
+                    return;
+                }
+                if (lower == "-sysmon-test" || lower == "--sysmon-test")
+                {
+                    bool allPassed = SysmonRuleEngine.RunSelfTests();
+                    Environment.ExitCode = allPassed ? 0 : 1;
                     return;
                 }
                 if (lower == "-securityevaluation" || lower == "--securityevaluation" || lower == "--security-evaluation")
@@ -170,15 +274,85 @@ namespace PSP_Console
             }
         }
 
+        private static void PrintSysmonCoverageAudit()
+        {
+            SysmonCoverageReport report = SysmonConfigAuditor.AuditLiveSystem();
+            Helper.WriteToLog("==================== SYSMON CONFIGURATION COVERAGE AUDIT ====================", "OUTPUT");
+            Helper.WriteToLog("Sysmon Installed : " + report.IsSysmonInstalled + " | Running: " + report.IsSysmonRunning +
+                              (string.IsNullOrEmpty(report.ServiceName) ? "" : (" (" + report.ServiceName + ")")), "OUTPUT");
+            Helper.WriteToLog("Config Source    : " + report.ActiveConfigSource + " | Inspection: " + report.InspectionMethod, "OUTPUT");
+            if (!string.IsNullOrEmpty(report.ActiveConfigFile))
+            {
+                Helper.WriteToLog("Active Config    : " + report.ActiveConfigFile, "OUTPUT");
+            }
+            Helper.WriteToLog("Coverage Summary : " + report.CoveredCount + " covered, " + report.MissingCount + " MISSING out of " + report.EnabledPspRulesCount + " enabled PSP rules", report.MissingCount > 0 ? "ERROR" : "OUTPUT");
+            Helper.WriteToLog("------------------------------------------------------------------------------------------", "OUTPUT");
+            Helper.WriteToLog(string.Format("{0,-26} {1,-11} {2,-20} {3}", "Rule Name", "Event IDs", "Status", "Detail"), "OUTPUT");
+            Helper.WriteToLog("------------------------------------------------------------------------------------------", "OUTPUT");
+            foreach (SysmonRuleCoverageItem item in report.RuleResults)
+            {
+                string statusText = item.Status == SysmonRuleCoverageStatus.Covered ? "COVERED"
+                                  : item.Status == SysmonRuleCoverageStatus.CoveredCustomFilter ? "CUSTOM FILTER"
+                                  : item.Status == SysmonRuleCoverageStatus.MissingInSysmon ? "MISSING IN SYSMON"
+                                  : item.Status == SysmonRuleCoverageStatus.DisabledInPsp ? "DISABLED IN PSP"
+                                  : "UNKNOWN";
+                string level = item.Status == SysmonRuleCoverageStatus.MissingInSysmon ? "ERROR" : "OUTPUT";
+                Helper.WriteToLog(string.Format("{0,-26} {1,-11} {2,-20} {3}", item.RuleName, item.EventIds, statusText, item.Detail), level);
+            }
+            Helper.WriteToLog("------------------------------------------------------------------------------------------", "OUTPUT");
+            if (!report.IsSysmonInstalled)
+            {
+                Helper.WriteToLog("Next step: Run 'PSP_Console.exe -sysmon' to install Sysmon with PSP's tuned low-FP config.", "OUTPUT");
+            }
+            else if (report.MissingCount > 0)
+            {
+                Helper.WriteToLog("Next steps:", "OUTPUT");
+                Helper.WriteToLog("  - Replace with PSP's low-FP config : PSP_Console.exe -sysmon-apply", "OUTPUT");
+                Helper.WriteToLog("  - Keep your existing XML & merge   : PSP_Console.exe -sysmon-merge <your_config.xml>", "OUTPUT");
+            }
+        }
+
+        private static void PrintSysmonRulesTable()
+        {
+            SysmonTuningConfig cfg = SysmonRuleEngine.GetConfig();
+            Helper.WriteToLog("Sysmon Tuning Config : " + SysmonRuleEngine.ConfigFilePath, "OUTPUT");
+            Helper.WriteToLog("Active Profile       : " + cfg.Profile + " | MasterEnabled: " + cfg.MasterEnabled + " | AutoReload: " + cfg.AutoReloadConfig, "OUTPUT");
+            Helper.WriteToLog("------------------------------------------------------------------------------------------", "OUTPUT");
+            Helper.WriteToLog(string.Format("{0,-26} {1,-11} {2,-9} {3,-9} {4,-9} {5}", "Rule Name", "Event IDs", "Enabled", "Severity", "Cooldown", "Exclusions"), "OUTPUT");
+            Helper.WriteToLog("------------------------------------------------------------------------------------------", "OUTPUT");
+            foreach (SysmonRuleSummary summary in SysmonRuleEngine.GetRuleSummaries(cfg))
+            {
+                Helper.WriteToLog(string.Format("{0,-26} {1,-11} {2,-9} {3,-9} {4,-9} {5}",
+                    summary.RuleName,
+                    summary.EventIds,
+                    summary.Enabled ? "ON" : "OFF",
+                    summary.Severity,
+                    summary.CooldownSeconds + "s",
+                    summary.ExclusionCount), "OUTPUT");
+            }
+            Helper.WriteToLog("------------------------------------------------------------------------------------------", "OUTPUT");
+        }
+
         private static void printBanner()
         {
             string help = "Supported parameters:\n" +
-                          "  -install / --install        Install PSP as a Windows Service and register the user-mode toast notifier\n" +
-                          "  -uninstall / --uninstall    Remove the PSP Windows Service and user-mode toast notifier\n" +
+                          "  -install / --install        Copy PSP to Program Files, install as a Windows Service, and register the toast notifier\n" +
+                          "  -uninstall / --uninstall    Remove the PSP Windows Service, toast notifier, and Program Files installation\n" +
                           "  -SecurityEvaluation         Audit WinRM/RDP/SMB/SSH, Guest & Admin accounts, LocalAccountTokenFilterPolicy,\n" +
                           "                              recursive Admin/Remote groups, weird services, listening ports, and AuditPol\n" +
                           "  -Lockdown                   Stop WinRM/LanMan/RDP/SSH and listen on their ports to block & alert on connections\n" +
-                          "  -sysmon                     Download and install Sysinternals Sysmon if not already running\n" +
+                          "  -sysmon                     Download and install Sysinternals Sysmon with PSP's tuned XML configuration\n" +
+                          "  -sysmon-audit               Audit active Sysmon configuration to verify which PSP detections will actually fire\n" +
+                          "  -sysmon-apply [xmlPath]     Generate and apply PSP's tuned Sysmon XML config (or a custom/merged XML) to Sysmon\n" +
+                          "  -sysmon-merge <xmlPath>     Non-destructively merge PSP rules into an existing third-party Sysmon XML config\n" +
+                          "  -sysmon-config              Generate psp_sysmon_config.xml from sysmon_tuning.json without modifying Sysmon\n" +
+                          "  -sysmon-tune                Open sysmon_tuning.json for editing (changes hot-reload automatically)\n" +
+                          "  -sysmon-list                List all Sysmon detection rules, Event IDs, status, severity, and exclusions\n" +
+                          "  -sysmon-profile <name>      Apply preset tuning profile: Balanced, Strict, or Minimal\n" +
+                          "  -sysmon-enable <rule|all>   Enable a Sysmon detection rule (or all rules)\n" +
+                          "  -sysmon-disable <rule|all>  Disable a Sysmon detection rule (or all rules)\n" +
+                          "  -sysmon-exclude <rule|global> <proc>  Add a process/pattern exclusion to a rule or globally\n" +
+                          "  -sysmon-test                Run offline self-tests across all Sysmon detection rules and tuning controls\n" +
                           "  -autoruns                   Download and launch Sysinternals Autoruns\n" +
                           "  -t / --test                 Trigger self-test security events to verify end-to-end functionality\n" +
                           "  -license / --eula           Display Basic License and End-User License Agreement (EULA)\n" +

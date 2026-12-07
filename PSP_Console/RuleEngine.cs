@@ -31,6 +31,15 @@ namespace PSP_Console
 
         [DataMember]
         public List<string> SuppressedAlertSignatures { get; set; } = new List<string>();
+
+        [DataMember]
+        public bool SuppressMicrosoftSignedServiceInstalls { get; set; } = true;
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            SuppressMicrosoftSignedServiceInstalls = true;
+        }
     }
 
     public static class RuleEngine
@@ -366,6 +375,26 @@ namespace PSP_Console
             {
                 return false;
             }
+            return true;
+        }
+
+        public static bool ShouldAlertServiceInstalled(string serviceFileName, out string suppressionReason)
+        {
+            suppressionReason = null;
+            RuleConfig cfg = GetConfig();
+            if (!cfg.SuppressMicrosoftSignedServiceInstalls)
+            {
+                return true;
+            }
+
+            string resolvedPath;
+            string signerSubject;
+            if (AuthenticodeVerifier.IsServiceBinarySignedByMicrosoft(serviceFileName, out resolvedPath, out signerSubject))
+            {
+                suppressionReason = "Service binary '" + resolvedPath + "' is validly signed by Microsoft (" + signerSubject + ")";
+                return false;
+            }
+
             return true;
         }
 

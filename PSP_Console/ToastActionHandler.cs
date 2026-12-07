@@ -285,6 +285,77 @@ namespace PSP_Console
                     string procPath = parameters.ContainsKey("path") ? parameters["path"] : "";
                     RestoreNetworkNative(procPath);
                 }
+                else if (string.Equals(action, "sysmon_exclude_process", StringComparison.OrdinalIgnoreCase))
+                {
+                    string ruleName = parameters.ContainsKey("rule") ? parameters["rule"] : "global";
+                    string process = parameters.ContainsKey("process") ? parameters["process"] : "";
+                    string msg;
+                    bool ok = SysmonRuleEngine.AddProcessExclusion(ruleName, process, out msg);
+                    Helper.WriteToLog("Sysmon Toast Tuning: " + msg, ok ? "OUTPUT" : "ERROR");
+                    ToastHelper.ShowToast(
+                        0,
+                        DateTime.UtcNow.Ticks.ToString(),
+                        new List<string>
+                        {
+                            ok ? "Sysmon Rule Tuned" : "Sysmon Tuning Failed",
+                            msg
+                        },
+                        new List<ToastButtonItem>
+                        {
+                            new ToastButtonItem
+                            {
+                                Content = "Don't show",
+                                Arguments = "action=suppress&signature=" + Uri.EscapeDataString("Sysmon Rule Tuned") + "&eventId=0",
+                                IconUri = File.Exists(MuteIconPath) ? new Uri(MuteIconPath).AbsoluteUri : null
+                            }
+                        });
+                }
+                else if (string.Equals(action, "sysmon_disable_rule", StringComparison.OrdinalIgnoreCase))
+                {
+                    string ruleName = parameters.ContainsKey("rule") ? parameters["rule"] : "";
+                    string msg;
+                    bool ok = SysmonRuleEngine.SetRuleEnabled(ruleName, false, out msg);
+                    Helper.WriteToLog("Sysmon Toast Tuning: " + msg, ok ? "OUTPUT" : "ERROR");
+                    ToastHelper.ShowToast(
+                        0,
+                        DateTime.UtcNow.Ticks.ToString(),
+                        new List<string>
+                        {
+                            ok ? "Sysmon Rule Disabled" : "Sysmon Tuning Failed",
+                            msg
+                        },
+                        new List<ToastButtonItem>
+                        {
+                            new ToastButtonItem
+                            {
+                                Content = "Don't show",
+                                Arguments = "action=suppress&signature=" + Uri.EscapeDataString("Sysmon Rule Disabled") + "&eventId=0",
+                                IconUri = File.Exists(MuteIconPath) ? new Uri(MuteIconPath).AbsoluteUri : null
+                            }
+                        });
+                }
+                else if (string.Equals(action, "sysmon_apply_config", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool ok = SystemStateMonitor.EnsureSysmonInstalled(true, true);
+                    Helper.WriteToLog("Sysmon Toast Action: Applied PSP Sysmon XML configuration (Success=" + ok + ").", ok ? "OUTPUT" : "ERROR");
+                    ToastHelper.ShowToast(
+                        0,
+                        DateTime.UtcNow.Ticks.ToString(),
+                        new List<string>
+                        {
+                            ok ? "PSP Sysmon Configuration Applied" : "Failed to Apply Sysmon Configuration",
+                            ok ? "Sysmon is now logging all enabled PSP detection events." : "Check PSP_Log for details or run PSP_Console.exe -sysmon-apply as Administrator."
+                        },
+                        new List<ToastButtonItem>
+                        {
+                            new ToastButtonItem
+                            {
+                                Content = "Don't show",
+                                Arguments = "action=suppress&signature=" + Uri.EscapeDataString("PSP Sysmon Configuration Applied") + "&eventId=0",
+                                IconUri = File.Exists(MuteIconPath) ? new Uri(MuteIconPath).AbsoluteUri : null
+                            }
+                        });
+                }
             }
             catch (Exception ex)
             {

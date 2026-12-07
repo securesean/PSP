@@ -472,13 +472,21 @@ namespace PSP_Console
             return false;
         }
 
-        public static bool EnsureSysmonInstalled()
+        public static bool EnsureSysmonInstalled(bool applyPspConfig = true, bool updateExistingConfig = false, string customXmlConfigPath = null)
         {
             try
             {
-                if (IsSysmonRunning())
+                string xmlConfigPath = customXmlConfigPath;
+                if (string.IsNullOrWhiteSpace(xmlConfigPath) && applyPspConfig)
                 {
-                    Helper.WriteToLog("Sysmon is already installed and running on this system.", "OUTPUT");
+                    xmlConfigPath = SysmonXmlConfigGenerator.GenerateAndSave();
+                    Helper.WriteToLog("Generated Sysmon XML configuration from sysmon_tuning.json: " + xmlConfigPath, "OUTPUT");
+                }
+
+                bool alreadyRunning = IsSysmonRunning();
+                if (alreadyRunning && !updateExistingConfig)
+                {
+                    Helper.WriteToLog("Sysmon is already installed and running on this system. Run -sysmon-apply to update Sysmon with PSP's tuned XML config.", "OUTPUT");
                     return true;
                 }
 
@@ -489,25 +497,56 @@ namespace PSP_Console
                 }
 
                 string zipPath = Path.Combine(toolsDir, "Sysmon.zip");
-                string exePath = Path.Combine(toolsDir, Environment.Is64BitOperatingSystem ? "Sysmon64.exe" : "Sysmon.exe");
+                string exeName = Environment.Is64BitOperatingSystem ? "Sysmon64.exe" : "Sysmon.exe";
+                string exePath = FindExistingSysmonExe(toolsDir, exeName);
 
-                if (!File.Exists(exePath))
+                if (string.IsNullOrEmpty(exePath))
                 {
-                    Helper.WriteToLog("Sysmon not running. Downloading Sysmon from Microsoft Sysinternals...", "OUTPUT");
+                    Helper.WriteToLog("Downloading Sysmon from Microsoft Sysinternals...", "OUTPUT");
                     ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
                     using (WebClient wc = new WebClient())
                     {
                         wc.DownloadFile("https://download.sysinternals.com/files/Sysmon.zip", zipPath);
                     }
-                    ZipFile.ExtractToDirectory(zipPath, toolsDir);
+                    if (File.Exists(zipPath))
+                    {
+                        using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+                        {
+                            foreach (ZipArchiveEntry entry in archive.Entries)
+                            {
+                                string dest = Path.Combine(toolsDir, entry.FullName);
+                                if (!string.IsNullOrEmpty(entry.Name))
+                                {
+                                    entry.ExtractToFile(dest, true);
+                                }
+                            }
+                        }
+                    }
+                    exePath = Path.Combine(toolsDir, exeName);
                 }
 
                 if (File.Exists(exePath))
                 {
-                    Helper.WriteToLog("Installing Sysmon service (" + exePath + " -accepteula -i)...", "OUTPUT");
+                    string args;
+                    if (alreadyRunning && updateExistingConfig && !string.IsNullOrEmpty(xmlConfigPath))
+                    {
+                        args = "-accepteula -c \"" + xmlConfigPath + "\"";
+                        Helper.WriteToLog("Updating Sysmon configuration (" + exePath + " " + args + ")...", "OUTPUT");
+                    }
+                    else if (!string.IsNullOrEmpty(xmlConfigPath))
+                    {
+                        args = "-accepteula -i \"" + xmlConfigPath + "\"";
+                        Helper.WriteToLog("Installing Sysmon service with PSP tuned config (" + exePath + " " + args + ")...", "OUTPUT");
+                    }
+                    else
+                    {
+                        args = "-accepteula -i";
+                        Helper.WriteToLog("Installing Sysmon service (" + exePath + " -accepteula -i)...", "OUTPUT");
+                    }
+
                     Process p = new Process();
                     p.StartInfo.FileName = exePath;
-                    p.StartInfo.Arguments = "-accepteula -i";
+                    p.StartInfo.Arguments = args;
                     p.StartInfo.UseShellExecute = false;
                     p.StartInfo.RedirectStandardOutput = true;
                     p.StartInfo.RedirectStandardError = true;
@@ -515,15 +554,35 @@ namespace PSP_Console
                     p.Start();
                     string output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
                     p.WaitForExit(30000);
-                    Helper.WriteToLog("Sysmon installer result: " + output.Trim(), "OUTPUT");
+                    Helper.WriteToLog("Sysmon result: " + output.Trim(), "OUTPUT");
                     return IsSysmonRunning();
                 }
             }
             catch (Exception ex)
             {
-                Helper.WriteToLog("Failed to download/install Sysmon: " + ex.Message, "ERROR");
+                Helper.WriteToLog("Failed to download/install/configure Sysmon: " + ex.Message, "ERROR");
             }
             return false;
+        }
+
+        private static string FindExistingSysmonExe(string toolsDir, string exeName)
+        {
+            string[] candidates = new[]
+            {
+                Path.Combine(toolsDir, exeName),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), exeName),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Sysmon64.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Sysmon.exe")
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            return null;
         }
 
         private static string SaveCustomAlertXml(string alertType, string details)

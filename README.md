@@ -73,7 +73,7 @@ As normal computer user, I've always been a little miffed that I don't have a ba
 ![ServiceInstall](assets/AddedToGroup.png)
 
 ## How to Install
-- Run `PSP_Console.exe -install` from an Administrator prompt to copy PSP and its dependencies to `%ProgramFiles%\PSP`, install and start the `PSPService` Windows Service from that directory, and register the user-mode toast agent (`PSP_Notifier.exe`) to run at user logon (use `PSP_Console.exe -uninstall` to stop/remove the service and delete the installed files)
+- Double-click `install.bat` (or run `PSP_Console.exe -install` from an Administrator prompt) to automatically request elevation, unblock downloaded release files, copy PSP and its dependencies to `%ProgramFiles%\PSP`, install and start the `PSPService` Windows Service from that directory, and register the user-mode toast agent (`PSP_Notifier.exe`) to run at user logon (use `PSP_Console.exe -uninstall` to stop/remove the service and delete the installed files)
 - Or double click `PSP_Console.exe` to run interactively in console mode (it will pop a UAC prompt and launch `PSP_Notifier.exe` in user mode)
 - Enable "Security System Extension" to support these events: https://www.windows-security.org/b355febe2c7a2ae1eaba46c4470d6d4a/security-system-extension . See if your machine is already collecting them with the command: `AuditPol /get /category:* | grep "Security System Extension"` By default it will say, "No Auditing". We (probably) need it to say, "Success"
  - Inspired based on: https://www.stigviewer.com/stig/windows_7/2017-12-01/finding/V-26556 Fix Text (F-29805r1_fix)
@@ -147,9 +147,16 @@ PSP_Console.exe -sysmon-test
 - Right click on the project in the "Solution Explorer" and choose, "Manage NuGet Packages" and install, "Microsoft.Toolkit.Uwp.Notifications"
 - Select **Release** configuration and click **Build Solution**
 
-### Command Line (PowerShell / Developer Command Prompt):
+### Release Build Script (Recommended for GitHub Releases):
 Requires Visual Studio or Visual Studio Build Tools with MSBuild (NuGet packages and `.NET Framework 4.7.2` reference assemblies are restored automatically).
 
+From PowerShell at the repository root:
+```powershell
+.\build.ps1
+```
+This builds deterministic Release binaries (`PSP_Console.exe`, `PSP_Notifier.exe`, `PSP_Console.exe.config`, `install.bat`, and required runtime DLLs) directly into the project root `bin\` directory, strips all PDB/symbol/documentation sidecar files and `Zone.Identifier` streams, verifies that no PDB paths, CodeView debug entries, Rich headers, or local build paths are embedded in the binaries, and prints SHA-256 hashes so you can zip `bin\` directly for a GitHub Release. Pass `-SkipRestore` for offline rebuilds when packages are already cached.
+
+### Command Line (Manual MSBuild):
 **PowerShell** (from the repository root):
 ```powershell
 # Locate MSBuild via vswhere (supports Visual Studio and standalone Build Tools) and build Release binaries without PDB symbols or embedded build paths:
@@ -162,7 +169,7 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
 msbuild PSP_Console.sln /t:Clean,Restore,Build /p:Configuration=Release /p:DebugType=none /p:DebugSymbols=false /p:AllowedReferenceRelatedFileExtensions=-
 ```
 
-The compiled release binaries (`PSP_Console.exe`, `PSP_Notifier.exe`, `PSP_Console.exe.config`, and required DLLs) will be output to `PSP_Console\bin\Release\`. For a Debug build with symbols, pass `/p:Configuration=Debug` instead (output to `PSP_Console\bin\Debug\`).
+Manual MSBuild outputs compiled release binaries to `PSP_Console\bin\Release\` (or `PSP_Console\bin\Debug\` when passing `/p:Configuration=Debug`).
 
 # TODO - Possible Future
 - Subscribe to events on a remote computer: https://docs.microsoft.com/en-us/previous-versions/bb671202(v=vs.90)?redirectedfrom=MSDN
